@@ -1,0 +1,9 @@
+batch,backend,eager_ms,eager_cv_pct,graph_captured,graph_ms,graph_cv_pct,speedup,rel_l2,error
+B1,hf_loop,66.388,0.25,False,,,,,AcceleratorError: CUDA error: operation failed due to a previous error during capture
+B1,torch_grouped_mm,5.843,1.92,True,2.597,0.29,2.25,0.0,
+B1,triton_fused,4.967,0.5,True,2.466,0.33,2.015,0.0,
+B1,cuda_v3_fused,4.45,2.37,True,2.545,0.04,1.749,0.0,
+B8,hf_loop,187.386,0.19,False,,,,,AcceleratorError: CUDA error: operation failed due to a previous error during capture
+B8,torch_grouped_mm,8.934,0.11,True,8.3,0.05,1.076,0.0,
+B8,triton_fused,8.365,1.4,True,7.863,1.92,1.064,0.0,
+B8,cuda_v3_fused,9.15,0.44,True,8.985,0.71,1.018,0.0,

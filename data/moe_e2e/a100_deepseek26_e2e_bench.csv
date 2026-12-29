@@ -1,0 +1,17 @@
+backend,phase,latency_ms,cv_pct,moe_pct
+hf_loop,prefill_L512,200.074,0.41,91.83
+hf_loop,prefill_L2048,266.111,0.33,81.85
+hf_loop,decode_B1,65.21,0.47,
+hf_loop,decode_B8,100.683,0.1,
+torch_grouped_mm,prefill_L512,84.921,0.03,81.17
+torch_grouped_mm,prefill_L2048,138.679,0.49,64.28
+torch_grouped_mm,decode_B1,20.825,0.45,
+torch_grouped_mm,decode_B8,33.718,0.17,
+triton_fused,prefill_L512,58.656,0.28,72.69
+triton_fused,prefill_L2048,132.562,0.53,60.28
+triton_fused,decode_B1,14.387,0.32,
+triton_fused,decode_B8,25.034,0.31,
+cuda_v3_fused,prefill_L512,59.795,0.11,72.82
+cuda_v3_fused,prefill_L2048,138.994,0.68,61.08
+cuda_v3_fused,decode_B1,13.701,0.28,
+cuda_v3_fused,decode_B8,26.06,0.32,
