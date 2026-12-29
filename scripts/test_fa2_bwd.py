@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""FA2 backward 正确性 gate + benchmark。
+"""FlashAttention-2 backward accuracy gate (6 shapes x 3 grads) & benchmark.
 
-正确性:与 torch autograd(朴素 fp32 物化 attention 的反向)逐梯度比 max abs err,
-阈值 2e-2 —— 与 forward gate 同口径(fp16 输入、fp32 累加的经验界)。
-同时报 forward 重跑的 O 误差,用于区分"forward 本身偏"与"backward 推错"。
-覆盖:MHA/GQA、causal/非causal、seq 非块整除、双 head_dim、is_grads_batched=False。
-
-性能:vs torch SDPA(A 的 backward 走 flash 后端)+ vs 朴素物化反向,
-同 dtype 同 shape。FLOPs 口径见 flops_bwd()。
+Compares dQ, dK, dV against FP32 PyTorch autograd (threshold 2e-2, NaN-safe)
+and benchmarks against PyTorch SDPA-flash backward across S = 512..4096.
 """
 
 import json
@@ -23,7 +18,7 @@ from fa2_fwd import fa2_forward  # noqa: E402
 
 
 def ref_attention_torch(q, k, v, causal):
-    """朴素物化 attention(fp32),供 autograd 求参考梯度。"""
+    """FP32 materialized attention for exact PyTorch autograd reference."""
     B, Hq, S, D = q.shape
     Hkv = k.shape[1]
     kr = k.repeat_interleave(Hq // Hkv, dim=1).float().requires_grad_(True)
@@ -44,9 +39,9 @@ def check():
         (1, 8, 8, 512, 64, True),
         (2, 16, 16, 1024, 128, True),
         (1, 16, 8, 1024, 128, True),    # GQA 2:1
-        (1, 16, 4, 777, 128, True),     # GQA 4:1 + 非整除 seq
+        (1, 16, 4, 777, 128, True),     # GQA 4:1 + non-multiple seq len
         (1, 8, 8, 512, 64, False),
-        (1, 32, 8, 2048, 128, True),    # Qwen3-8B 形状族
+        (1, 32, 8, 2048, 128, True),    # Qwen3-8B head geometry
     ]
     print("| B | Hq | Hkv | S | D | causal | fwd_err | dq_err | dk_err | dv_err | pass |")
     ok = True
@@ -55,15 +50,15 @@ def check():
         k = torch.randn(B, Hkv, S, D, device="cuda", dtype=torch.float16)
         v = torch.randn(B, Hkv, S, D, device="cuda", dtype=torch.float16)
 
-        # ── 我们的 forward+backward ──
+        # Triton forward + backward
         o, lse = fa2_forward(q, k, v, causal=causal, return_lse=True)
         do = torch.randn_like(o)
         dq, dk, dv = fa2_backward(q, k, v, o, do, lse, causal=causal)
 
-        # ── torch autograd 参考(朴素 fp32) ──
+        # PyTorch FP32 autograd reference
         o_ref, qf, kr, vr = ref_attention_torch(q, k, v, causal)
         o_ref.backward(do.float())
-        # GQA:kv 侧梯度需把同组 q head 的贡献加回(参考侧 repeat 过,故求和)
+        # Fold repeated KV head gradients back to Hkv for GQA
         dk_ref = (kr.grad.sum(dim=1, keepdim=True)
                   .expand(-1, Hkv, -1, -1).reshape(B, Hkv, S, D) if False
                   else kr.grad.reshape(B, Hq, S, D).reshape(B, Hkv, Hq // Hkv, S, D).sum(dim=2))
@@ -75,9 +70,7 @@ def check():
         e_dq = (dq.float() - qf.grad).abs().max().item()
         e_dk = (dk.float() - dk_ref).abs().max().item()
         e_dv = (dv.float() - dv_ref).abs().max().item()
-        # 【易错】不能用 max(a, nan) < 2e-2 判:Python 的 max 遇 nan 会静默返回另一个
-        # 操作数(nan 的比较恒 False),于是 nan 反而"通过"。这里显式把 nan/非有限
-        # 一律判失败——本 gate 初版就因此漏报过 nan。
+        # Explicitly reject NaN/Inf because Python max() can mask NaNs.
         errs = (e_fwd, e_dq, e_dk, e_dv)
         finite = all(v == v and abs(v) != float("inf") for v in errs)
         p = finite and max(errs) < 2e-2
@@ -99,8 +92,7 @@ def bench_one(fn, iters=100, warmup=20):
 
 
 def flops_bwd(B, H, S, D, causal):
-    """backward 的 FLOPs:重算 S 一遍(2 S²D)+ dP/dV(2 S²D)+ dS/dQ/dK(4 S²D)
-    = 8 S²D per head;再乘 B·H。causal 减半。与 forward 的 4 S²D 比约 2×。"""
+    """Backward FLOPs: recompute S (2 S^2 D) + dP/dV (2 S^2 D) + dS/dQ/dK (4 S^2 D) = 8 S^2 D."""
     f = 8.0 * B * H * S * S * D
     return f / 2 if causal else f
 
@@ -117,7 +109,7 @@ def bench():
         do = torch.randn_like(o)
         ours = bench_one(lambda: fa2_backward(q, k, v, o, do, lse, causal=True))
 
-        # SDPA backward(flash 后端)
+        # PyTorch SDPA-flash backward
         qf = q.detach().clone().requires_grad_(True)
         kf = k.detach().clone().requires_grad_(True)
         vf = v.detach().clone().requires_grad_(True)
@@ -132,7 +124,7 @@ def bench():
 
         sdpa = bench_one(sdpa_bwd)
 
-        # 朴素物化反向(仅小 S 测,显存 O(S²))
+        # Naive materialized FP32 backward (small S only due to O(S^2) memory)
         if S <= 2048:
             qn = q.detach().clone().requires_grad_(True)
             kn = k.detach().clone().requires_grad_(True)

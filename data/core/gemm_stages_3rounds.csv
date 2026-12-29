@@ -1,4 +1,4 @@
-# provenance: derived from data/raw/EXP-T02/*_stability_r{1,2,3}.json by inline aggregator, 2026-08-24
+# provenance: derived from gemm_stages 3-round stability logs by inline aggregator, 2026-08-24
 metric,mean,std,rel_std_pct
 bench.gemm_qwen8b_mlp_up.cublas_ms,1.3717,0.0403,2.94
 bench.gemm_qwen8b_mlp_up.cublas_tflops,150.367,4.47,2.98

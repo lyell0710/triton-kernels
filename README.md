@@ -1,9 +1,19 @@
-# triton-kernels — Triton Fused MoE (26L `CUDA Graph`), FlashAttention-2 & Pipelined GEMM
+<div align="center">
 
+# triton-kernels
+
+**Shared-Table Triton Fused MoE (26L `CUDA Graph`), FlashAttention-2 & Pipelined GEMM**
+
+[![CI](https://github.com/lyell0710/triton-kernels/actions/workflows/ci.yml/badge.svg)](https://github.com/lyell0710/triton-kernels/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-0969DA)](https://github.com/lyell0710/triton-kernels/releases/tag/v1.0.0)
 ![Triton](https://img.shields.io/badge/Triton-3.6%20%7C%203.8-00A67E)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.11%20%7C%202.14-EE4C2C?logo=pytorch&logoColor=white)
 ![GPUs](https://img.shields.io/badge/GPUs-A100%20%7C%20RTX%204090%20%7C%20H100%20NVL-76B900?logo=nvidia&logoColor=white)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
+
+[Highlights](#highlights) · [Architecture](#architecture--zero-d2h-cuda-graph-pipeline) · [Visual Showcase](#visual-showcase) · [Mechanisms](#key-mechanisms) · [Quick Start](#repository-layout--quick-start)
+
+</div>
 
 Focused Triton LLM inference kernels across **A100-40GB**, **RTX 4090**, and **H100 NVL**: **Shared-Table Fused MoE** (26-layer `DeepSeek-V2-Lite` drop-in + full-model `CUDA Graph`), **FlashAttention-2 (fwd/bwd)** with CUDA `wmma` architecture-tax ablation, and **3-Stage Pipelined GEMM** with compiler `num_stages` SMEM probing.
 
@@ -19,13 +29,25 @@ Focused Triton LLM inference kernels across **A100-40GB**, **RTX 4090**, and **H
 
 ---
 
+## Architecture — Zero-D2H `CUDA Graph` Pipeline
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="showcase/diagrams/triton_moe_cudagraph_dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="showcase/diagrams/triton_moe_cudagraph_light.svg">
+    <img alt="Shared-Table Triton Fused MoE and 26-Layer DeepSeek-V2-Lite Full-Model CUDA Graph Architecture" src="showcase/diagrams/triton_moe_cudagraph_light.svg" width="100%">
+  </picture>
+</p>
+
+---
+
 ## Visual Showcase
 
 | H100 Shared-Table Triton MoE (**`250.9T = 2.00×`**) | 26-Layer `DeepSeek-V2-Lite` `CUDA Graph` (**`44×`** Collapse) |
 |---|---|
 | ![H100 Triton MoE](showcase/01_moe_3gen_h100_triton.png) | ![DeepSeek-V2-Lite CUDA Graph](showcase/02_deepseek26_cudagraph_nsys.png) |
 
-| `vLLM`-Aligned `fused_moe` Crossover (`T ≤ 512` vs. `T = 2048`) | FlashAttention-2 Forward vs. `SDPA-flash` (`87%`) |
+| `vLLM`-Aligned `fused_moe` Crossover (`T ≤ 512` vs. `T = 2048`) | FlashAttention-2 Forward/Backward vs. `SDPA-flash` (`87% / 91.2%`) |
 |---|---|
 | ![vLLM Crossover](showcase/03_vllm_fused_moe_crossover.png) | ![FA2 vs SDPA](showcase/04_fa2_vs_sdpa.png) |
 
@@ -46,7 +68,8 @@ Focused Triton LLM inference kernels across **A100-40GB**, **RTX 4090**, and **H
 ## Repository Layout & Quick Start
 
 ```text
-├── showcase/                 # 5 curated HD figures rendered above
+├── .github/workflows/ci.yml  # Automated offline mock tests, py_compile, CSV & hygiene checks
+├── showcase/                 # Dual-theme vector SVG + 5 HD benchmark figures
 ├── src/
 │   ├── grouped_gemm/         # Shared-table Triton Fused MoE + 4-backend DeepSeek-V2-Lite FusedMoEBlock
 │   ├── fa2_fwd.py            # FlashAttention-2 forward (causal + GQA + arbitrary S)
@@ -63,13 +86,13 @@ Focused Triton LLM inference kernels across **A100-40GB**, **RTX 4090**, and **H
 ```
 
 ```bash
-# Offline CPU mock test for shared-table MoE (no GPU required)
-python src/grouped_gemm/test_offline_mock.py
+# Offline CPU mock test for shared-table MoE (no GPU required — runs in CI)
+python3 src/grouped_gemm/test_offline_mock.py
 
 # GPU accuracy gates, benchmarks & compiler probe (PyTorch >= 2.11, Triton >= 3.6)
-python scripts/test_fa2.py
-python scripts/test_fa2_bwd.py
-python scripts/probe_smem_regs.py
+python3 scripts/test_fa2.py
+python3 scripts/test_fa2_bwd.py
+python3 scripts/probe_smem_regs.py
 ```
 
 **Companion Repo:** [**Kernel_Optimazation-public**](https://github.com/lyell0710/Kernel_Optimazation-public) — Hopper `sm_90a` WGMMA+TMA GEMM (`v8a→v8e`, `cuBLAS` parity), 3-gen CUDA MoE Grouped GEMM (`v1→v3`), and 26-layer `DeepSeek-V2-Lite` E2E scripts.

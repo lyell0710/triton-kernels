@@ -1,27 +1,14 @@
 # SPDX-License-Identifier: MIT
-"""流水线(双缓冲)GEMM,Triton 版。
+"""Software-pipelined FP16 GEMM in Triton (FP32 accum) with L2-friendly swizzle.
 
-「双缓冲」在两个世界里的同一件事:
-- CUDA 手写:两块 shared memory 交替——计算 buf[0] 的同时用 cp.async 预取
-  下一 K 块进 buf[1],循环末交换。隐藏的是 global→shared 的搬运延迟。
-- Triton:同一循环体,`num_stages=N` 让编译器把 tl.load 与 tl.dot 软件流水
-  化。N 不是缓冲份数:EXP-T08 实测份数 = N−1(N=2 仍单份,N=3 才是双缓冲)。
-本文件用同一个 kernel 扫 num_stages,把"流水深度带来多少"变成一个可测数字。
+Demonstrates how `num_stages` controls compiler software pipelining and proves
+via `scripts/probe_smem_regs.py` that Triton 3.6 allocates (N - 1) SMEM buffers
+for `num_stages = N` (32 / 32 / 64 / 96 KB for N = 1..4).
 
-接口契约:gemm(a (M,K), b (K,N)) → (M,N),fp16 输入 fp32 累加输出 fp16;
-linear() 提供 nn.Linear 语义供 llm-engine 接入。
-
-性能特征(EXP-T02（流水线 GEMM）,4090 fp16,3 轮均值):4096³ 随 stages 1→4 =
-132.0/133.7/159.4/158.0 TFLOPS,stages=3 与 cuBLAS 160.0±0.7 持平;Qwen3-8B
-up_proj 形状 151.6/155.3(stages=3/4)vs 150.4±4.5,同为误差内持平。kperf 观测:
-算力 98% 而 occupancy 仅 17%(regs 170/线程,终端级证据登记于 EXP-T06（FP8 GEMM）§7)。
-
-要点(两个反直觉):
-1. stages=2 只 +1%,stages=3 才 +21%——不是"双缓冲没用":EXP-T08 实测
-   stages=2 只开出 1 份缓冲(32/32/64/96 KB),stages=3 才是第一档真正的
-   双缓冲。参数名不等于语义,要用编译产物核对。
-2. occupancy 17% 却打出 98% 峰值——tensor core kernel 靠寄存器堆 ILP
-   藏延迟,比高 occupancy 更值钱;"occ 低"只在延迟藏不住时才是嫌疑人。
+Measured on RTX 4090 (4096^3 FP16, 3-round mean):
+  stages=1: 132.0 TFLOPS   stages=2: 133.7 TFLOPS (+1.3%, still 1 buffer)
+  stages=3: 159.4 TFLOPS (+20.8%, first true double-buffer, matches cuBLAS 160.0T)
+  stages=4: 158.0 TFLOPS   (17% occupancy, register-ILP latency hiding)
 """
 
 import torch
@@ -38,16 +25,13 @@ def _gemm_kernel(A, B, C,
                  BLOCK_K: tl.constexpr, GROUP_M: tl.constexpr,
                  IEEE_DOT: tl.constexpr):
     pid = tl.program_id(0)
-    # L2 友好的 grouped 调度:把线性 pid 重映射成"先在 M 方向排满 GROUP_M 行
-    # 再换 N 列"——时间上相邻的 CTA 命中同一批 B 列块,B tile 的 L2 复用
-    # 距离从 num_pid_n 缩到 GROUP_M;朴素 row-major 顺序下相邻 CTA 各取
-    # 各的 B 块,大 N 时 B 反复走 HBM
+    # 2D L2-friendly tile swizzling: group GROUP_M rows before advancing along N
+    # to shorten B-tile reuse distance in L2 cache.
     num_pid_m = tl.cdiv(M, BLOCK_M)
     num_pid_n = tl.cdiv(N, BLOCK_N)
     num_pid_in_group = GROUP_M * num_pid_n
     group_id = pid // num_pid_in_group
     first_pid_m = group_id * GROUP_M
-    # min 处理 M 方向最后一个残组(不足 GROUP_M 行时组内映射要按实际行数取模)
     group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)
     pid_m = first_pid_m + (pid % num_pid_in_group) % group_size_m
     pid_n = (pid % num_pid_in_group) // group_size_m
@@ -58,22 +42,16 @@ def _gemm_kernel(A, B, C,
     a_ptrs = A + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak
     b_ptrs = B + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn
 
-    # 主循环:每轮搬一个 BLOCK_K 条带并 dot 进累加器。num_stages=N 时编译器
-    # 就在这个循环上做软件流水,N 个迭代同时在飞;实测 smem 缓冲份数 = N-1
-    # (EXP-T08,N=2 仍单份)——CUDA 手写双缓冲在这里退化为一个 launch
-    # 参数;代价是 smem 占用随份数线性涨,stages 过深反过来压 CTA 并发
+    # Main K-reduction loop software-pipelined by Triton according to num_stages.
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     for k0 in range(0, K, BLOCK_K):
-        # K 尾块 mask:越界补 0,对 dot 零贡献,免去主循环外单写一个收尾循环
         a = tl.load(a_ptrs, mask=(offs_m[:, None] < M)
                     & (offs_k[None, :] + k0 < K), other=0.0)
         b = tl.load(b_ptrs, mask=(offs_k[:, None] + k0 < K)
                     & (offs_n[None, :] < N), other=0.0)
         if IEEE_DOT:
-            # fp32 校验路线:禁 TF32(10 位尾数),换取与参考实现可比的精度
             acc += tl.dot(a, b, input_precision="ieee")
         else:
-            # acc 作第三参数:直接映射 mma 指令的累加寄存器,免独立 add 一趟
             acc = tl.dot(a, b, acc)
         a_ptrs += BLOCK_K * stride_ak
         b_ptrs += BLOCK_K * stride_bk
@@ -86,12 +64,11 @@ def _gemm_kernel(A, B, C,
 def gemm(a: torch.Tensor, b: torch.Tensor,
          block_m=128, block_n=128, block_k=64, group_m=8,
          num_warps=8, num_stages=None) -> torch.Tensor:
-    """a: (M,K), b: (K,N),fp16 输入 fp32 累加输出 fp16。
+    """Compute C = A @ B (FP16 input, FP32 accumulation).
 
-    默认 128×128×64/w8:Ada 寄存器预算内的最大方形 tile(仅 acc 就占
-    128·128 fp32 / 256 线程 = 64 regs/线程,kperf 实测总 170);
-    num_stages 默认 3 = EXP-T02 扫描最优;fp32 输入 tile 字节翻倍,
-    降 BN64/stages2(校验路线,不追峰值)。"""
+    Default config (128x128x64, num_warps=8, num_stages=3) matches live cuBLAS on
+    RTX 4090; FP32 verification narrows BN to 64 and num_stages to 2 for SMEM fit.
+    """
     if num_stages is None:
         num_stages = 2 if a.dtype == torch.float32 else 3
     if a.dtype == torch.float32:
@@ -112,9 +89,7 @@ def gemm(a: torch.Tensor, b: torch.Tensor,
 
 def linear(x: torch.Tensor, weight: torch.Tensor, bias=None,
            **cfg) -> torch.Tensor:
-    """nn.Linear 语义:y = x @ W^T + b。W: (out,in)——供 llm-engine D16 接入。
-    小 M(decode)自适应缩 tile:BLOCK_M=128 在 M=1 时 mma 行利用率 1/128,
-    127/128 的 tensor core 算力全废,故按实际行数降到 32/16。"""
+    """nn.Linear wrapper (y = x @ W^T + b) with adaptive small-M tile selection."""
     shp = x.shape
     x2 = x.reshape(-1, shp[-1]).contiguous()
     if "block_m" not in cfg:

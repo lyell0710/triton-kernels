@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""EXP-T08（num_stages 与 shared memory 份数的映射）:编译期资源探针——num_stages / BLOCK_N 与 shared memory 份数的映射。
+"""Compile-time SMEM & register probe for Triton num_stages / BLOCK_N semantics.
 
-假设(跑前锁定):Triton 的 num_stages=N 会为喂给 tl.dot 的 load 分配 N 份
-片上缓冲,故 smem(N) = N × 单份 tile 字节。判定:读编译产物的
-metadata.shared,若 smem(2) == smem(1) 则假设被证伪。
+Inspects compiled `metadata.shared`, `n_regs`, and `n_spills` to verify that
+Triton 3.6 allocates (N - 1) shared memory buffers for `num_stages = N`
+(32 / 32 / 64 / 96 KB for N = 1..4 on a 32 KB GEMM tile).
 
-只做编译 + 一次极小 launch,不产生任何 benchmark 时延数字(profiler 隔离
-不适用:本脚本不写 bench 表)。
-用法: python scripts/probe_smem_regs.py [out.json] ["<provenance>"]
+Usage: python scripts/probe_smem_regs.py [out.json] ["<provenance>"]
 """
 import json, sys
 from pathlib import Path
@@ -31,7 +29,7 @@ def drain(jit, tag, extra):
         print(tag, row)
 
 
-# --- GEMM: BM128/BN128/BK64/w8,单份 tile = (128+128)*64*2B = 32 KB ---
+# GEMM: BM128/BN128/BK64/w8 -> single-stage tile = (128 + 128) * 64 * 2B = 32 KB
 a = torch.randn(512, 512, device="cuda", dtype=torch.float16)
 b = torch.randn(512, 512, device="cuda", dtype=torch.float16)
 for st in (1, 2, 3, 4):
@@ -39,7 +37,7 @@ for st in (1, 2, 3, 4):
     gemm(a, b, num_stages=st)
     drain(_gemm_kernel, "gemm_stages", {"num_stages": st})
 
-# --- FA2: bench 形状 B1·H32/8·S4096·D128 fp16,BM=128 ---
+# FA2: B1 * H32/8 * S4096 * D128 FP16, BM=128
 q = torch.randn(1, 32, 4096, 128, device="cuda", dtype=torch.float16)
 k = torch.randn(1, 8, 4096, 128, device="cuda", dtype=torch.float16)
 v = torch.randn(1, 8, 4096, 128, device="cuda", dtype=torch.float16)

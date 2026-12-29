@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""FA2 forward 正确性 gate + benchmark。
+"""FlashAttention-2 forward accuracy gate and benchmark vs. PyTorch SDPA-flash.
 
-正确性:与 fp32 精算参考(手写 softmax(QK^T)V)比 max abs err,
-阈值 2e-2(fp16 输入、fp32 累加的经验界;逐 shape 打印实际值)。
-覆盖:MHA/GQA、causal/非causal、seq 非块整除、双 head_dim。
-性能:vs torch SDPA(flash 后端)与 naive(物化 S²)——同 dtype 同 shape。
+Verifies max_abs_err < 2e-2 against FP32 materialized reference across 6 shapes
+(MHA/GQA, causal/non-causal, non-multiple sequence lengths, D in {64, 128}).
 """
 
 import json
@@ -38,9 +36,9 @@ def check():
         (1, 8, 8, 512, 64, True),
         (2, 16, 16, 1024, 128, True),
         (1, 16, 8, 1024, 128, True),    # GQA 2:1
-        (1, 16, 4, 777, 128, True),     # GQA 4:1 + 非整除 seq
+        (1, 16, 4, 777, 128, True),     # GQA 4:1 + non-multiple seq len
         (1, 8, 8, 512, 64, False),
-        (1, 32, 8, 2048, 128, True),    # Qwen3-8B 形状族
+        (1, 32, 8, 2048, 128, True),    # Qwen3-8B head geometry
     ]
     print("| B | Hq | Hkv | S | D | causal | max_abs_err | pass |")
     ok = True
@@ -69,7 +67,7 @@ def bench_one(fn, iters=100, warmup=20):
 
 
 def flops_attn(B, H, S, D, causal):
-    f = 4.0 * B * H * S * S * D          # QK^T 与 PV 各 2*S*S*D
+    f = 4.0 * B * H * S * S * D          # QK^T + PV = 2*S^2*D each
     return f / 2 if causal else f
 
 

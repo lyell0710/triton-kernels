@@ -1,34 +1,17 @@
 # SPDX-License-Identifier: MIT
-"""Flash Attention 2 backward(简化版,Triton)。causal + GQA,fp16 输入 fp32 累加。
+"""FlashAttention-2 backward kernel in Triton (recompute-P, LSE-only, causal + GQA).
 
-解决什么问题:forward 靠"不物化 S×S 的 P 矩阵"省了 HBM;backward 若照搬教科书
-就要存/读 P —— 那就把 forward 省的又要回来。本 kernel 用 **重算(recomputation)**
-换存储:forward 只存行统计量 LSE = m + log(l)(O(S) 而非 O(S²)),backward 在需要
-P 的时候用 Q·Kᵀ 现场重算。这是 FlashAttention 论文里 recomputation 的来源——
-不是"优化技巧",而是算法设计的一部分。
+Trades O(S^2) attention matrix storage for on-the-fly Q*K^T recomputation using
+the O(S) log-sum-exp vector LSE = m + log(l) saved during forward:
+    Delta_i = sum_d O[i, d] * dO[i, d]
+    P_ij    = exp(S_ij - LSE_i)
+    dS_ij   = P_ij * (dP_ij - Delta_i),  dP = dO @ V^T
+    dV      = P^T @ dO,   dQ = scale * dS @ K,   dK = scale * dS^T @ Q
 
-算法一句话(三行公式):
-    Δ_i    = Σ_d O[i,d]·dO[i,d]                每行的"输出已收敛度"(preprocess 一次算完)
-    dS_ij  = P_ij · (dP_ij − Δ_i),  dP = dO·Vᵀ  softmax 的雅可比:减去行内加权均值
-    dV = Pᵀ·dO      dQ = dS·K      dK = dSᵀ·Q
-其中 P_ij = exp(s_ij − LSE_i) 是**已归一化**的注意力权重(用 LSE 直接得,省一次除)。
-
-并行布局(grid 两维,与 forward 对称):
-    dK/dV 内核: axis0 = K/V 的 N 行块, axis1 = batch*kv_head
-                每个 program 独占一个 (b, hkv, N块),把该块可见的所有 M 块串行流过,
-                并在 GQA 组内对多个 q head 求和 → **累加器驻寄存器、写回一次、零原子**
-    dQ 内核:    axis0 = Q 的 M 行块, axis1 = batch*q_head
-                镜像做一遍(对 N 方向循环)→ 同样零原子
-
-为什么不做原子版:原子加在 fp32 上要求 dK/dV 先清零再累加,既多一次 HBM 往返,
-又让浮点求和顺序不确定(不可复现)。本仓的复现纪律要求 3 轮逐位可比。
-
-接口契约:与 forward 同形状;额外需要 forward 的 (o, lse);
-返回 (dq, dk, dv),dtype 与输入一致。
-
-简化范围(相对官方 FA2,如实声明):只有 forward+backward,无 dropout/alibi/paged;
-未做 split-K(长序列下 dK/dV 的 M 循环会成为串行瓶颈,见 EXP-T08 §7);
-GQA 组内求和走串行循环而非并行归约。
+Parallelization (deterministic, zero atomics):
+  - dK/dV kernel: grid = (cdiv(S, BN), B * Hkv); accumulates across GQA group in
+    registers and writes back once.
+  - dQ kernel:    grid = (cdiv(S, BM), B * Hq); streams K/V blocks symmetrically.
 """
 
 import torch
@@ -36,10 +19,9 @@ import triton
 import triton.language as tl
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# ① preprocess:Δ_i = Σ_d O[i,d]·dO[i,d]
-#    只沿 head_dim 归约,一个 program 处理一个 (b, hq, M块) 的行块
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# 1. Preprocess: Delta_i = sum_d O[i, d] * dO[i, d]
+# -----------------------------------------------------------------------------
 @triton.jit
 def _fa2_bwd_preprocess_kernel(
     O, dO, Delta,
@@ -63,7 +45,6 @@ def _fa2_bwd_preprocess_kernel(
               + offs_m[:, None] * stride_om + offs_d[None, :] * stride_od)
     do_ptrs = (dO + b * stride_dob + hq * stride_doh
                + offs_m[:, None] * stride_dom + offs_d[None, :] * stride_dod)
-    # 越界行补 0:O 与 dO 都是 0 → Δ=0,backward 里那些行整体被 mask 掉
     o = tl.load(o_ptrs, mask=mask_m[:, None], other=0.0).to(tl.float32)
     do = tl.load(do_ptrs, mask=mask_m[:, None], other=0.0).to(tl.float32)
 
@@ -71,9 +52,9 @@ def _fa2_bwd_preprocess_kernel(
     tl.store(Delta + pid_bh * n_ctx + offs_m, delta, mask=mask_m)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# ② dK / dV:每个 program 独占一个 (b, hkv, N块),GQA 组内串行求和
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# 2. dK / dV: one program per (b, hkv, N-tile), lock-free GQA accumulation
+# -----------------------------------------------------------------------------
 @triton.jit
 def _fa2_bwd_dkdv_kernel(
     Q, K, V, dO, LSE, Delta, dK, dV,
@@ -102,7 +83,7 @@ def _fa2_bwd_dkdv_kernel(
     offs_d = tl.arange(0, HEAD_DIM)
     mask_n = offs_n < n_ctx
 
-    # K/V 这一块整个 kernel 只载一次(N 块驻留),GQA 组内所有 q head 共用
+    # Keep K/V tile resident in registers across all query blocks and GQA heads.
     k_ptrs = (K + b * stride_kb + hkv * stride_kh
               + offs_n[:, None] * stride_kn + offs_d[None, :] * stride_kd)
     v_ptrs = (V + b * stride_vb + hkv * stride_vh
@@ -110,13 +91,10 @@ def _fa2_bwd_dkdv_kernel(
     k = tl.load(k_ptrs, mask=mask_n[:, None], other=0.0)
     v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
 
-    # 累加器驻寄存器:全程不落 smem、不写 HBM,循环跑完才写一次 → 零原子
     dk = tl.zeros([BLOCK_N, HEAD_DIM], dtype=tl.float32)
     dv = tl.zeros([BLOCK_N, HEAD_DIM], dtype=tl.float32)
 
-    # causal 下本 N 块只可能被 m ≥ n0 的行看到,故 M 循环从 n0 所在块起步
-    # (对照 forward:那边是 N 循环的**上界**收缩,这边是**下界**抬升——同一个
-    #  三角性,两个方向各用一次,合计省掉一半算力)
+    # Causal lower bound: this N-tile is only visible to rows m >= pid_n * BLOCK_N.
     lo_m = 0
     if IS_CAUSAL:
         lo_m = (pid_n * BLOCK_N) // BLOCK_M
@@ -133,40 +111,27 @@ def _fa2_bwd_dkdv_kernel(
                        + offs_m[:, None] * stride_dom + offs_d[None, :] * stride_dod)
             q = tl.load(q_ptrs, mask=mask_m[:, None], other=0.0)
             do = tl.load(do_ptrs, mask=mask_m[:, None], other=0.0)
-            # LSE 越界行取 0(而非 -inf):下面对无效行显式置 -inf,见 valid
-            # 【易错】LSE 是 (B,Hq,S) 的独立连续张量,必须用**它自己的** stride;
-            # 借用 q 的 stride 会放大 D 倍直接越界(本 kernel 初版就栽在这)
             lse = tl.load(LSE + b * stride_lb + hq * stride_lh + offs_m,
                           mask=mask_m, other=0.0)
             delta = tl.load(Delta + b * stride_lb + hq * stride_lh + offs_m,
                             mask=mask_m, other=0.0)
 
-            # 重算 S = Q·Kᵀ(backward 的核心动作:不存 P,现场算)
             qk = tl.dot(q, tl.trans(k)) * sm_scale
 
-            # 【关键·易错】mask 必须把「行越界」一起并进来。
-            # 只 mask 列(像 forward 那样)会让越界行的 qk 停在 0,而它们的
-            # lse 被 load 成 0 → p = exp(0-0) = 1,整行假权重污染 dK/dV。
-            # 把 mask_m 并入 valid 后,无效行 qk = -inf → p = 0,自动免疫。
+            # Mask both row and column bounds so padded rows get -inf -> p = 0.
             valid = mask_m[:, None] & mask_n[None, :]
             if IS_CAUSAL:
                 valid = valid & (offs_m[:, None] >= offs_n[None, :])
             qk = tl.where(valid, qk, float("-inf"))
 
-            # P 直接用 LSE 得归一化权重(exp(s - m - log l) = exp(s-m)/l)
             p = tl.exp(qk - lse[:, None])
-            dp = tl.dot(do, tl.trans(v))              # dP = dO·Vᵀ
+            dp = tl.dot(do, tl.trans(v))
 
-            # softmax 雅可比:dS = P ⊙ (dP − Δ),Δ 就是"行内 P 加权均值"那一项
             ds = p * (dp - delta[:, None])
             ds = ds.to(K.dtype.element_ty)
 
             dv += tl.dot(tl.trans(p.to(V.dtype.element_ty)), do)
-            # 【易错·本实现初版就栽在这】s = scale·(q·kᵀ),而 qk 在上一行已经乘过
-            # scale,所以 ds 是对**已缩放**分数求的导 → ∂s/∂q = scale·k,于是
-            # dq/dk 必须再乘一次 scale。漏掉它梯度会整体放大 1/scale = √D 倍
-            # (D=64 时正好 8 倍,与实测误差比完全吻合)。dv 不经过 scale,故不受影响
-            # ——这正是"dv 对而 dq/dk 错"这个指纹的来源。
+            # Chain rule: s = sm_scale * (q @ k^T) requires multiplying ds^T @ q by sm_scale.
             dk += sm_scale * tl.dot(tl.trans(ds), q)
 
     dk_ptrs = (dK + b * stride_dkb + hkv * stride_dkh
@@ -177,9 +142,9 @@ def _fa2_bwd_dkdv_kernel(
     tl.store(dv_ptrs, dv.to(dV.dtype.element_ty), mask=mask_n[:, None])
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# ③ dQ:镜像做一遍,对 N 方向循环
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# 3. dQ: symmetric pass streaming K/V blocks per (b, hq, M-tile)
+# -----------------------------------------------------------------------------
 @triton.jit
 def _fa2_bwd_dq_kernel(
     Q, K, V, dO, LSE, Delta, dQ,
@@ -208,7 +173,6 @@ def _fa2_bwd_dq_kernel(
     offs_d = tl.arange(0, HEAD_DIM)
     mask_m = offs_m < n_ctx
 
-    # Q/dO/LSE/Δ 这一块只载一次(与 dKdV 内核镜像:k 那边驻 K/V,这边驻 Q/dO)
     q_ptrs = (Q + b * stride_qb + hq * stride_qh
               + offs_m[:, None] * stride_qm + offs_d[None, :] * stride_qd)
     do_ptrs = (dO + b * stride_dob + hq * stride_doh
@@ -220,7 +184,6 @@ def _fa2_bwd_dq_kernel(
 
     dq = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
 
-    # causal 下可见列的上确界 = (pid_m+1)·BM(与 forward 完全同一处推导)
     hi = tl.minimum((pid_m + 1) * BLOCK_M, n_ctx) if IS_CAUSAL else n_ctx
 
     for start_n in range(0, hi, BLOCK_N):
@@ -244,7 +207,7 @@ def _fa2_bwd_dq_kernel(
         dp = tl.dot(do, tl.trans(v))
         ds = (p * (dp - delta[:, None])).to(K.dtype.element_ty)
 
-        dq += sm_scale * tl.dot(ds, k)   # 同 dk:补回 ∂s/∂q 的 scale 因子
+        dq += sm_scale * tl.dot(ds, k)
 
     dq_ptrs = (dQ + b * stride_dqb + hq * stride_dqh
                + offs_m[:, None] * stride_dqm + offs_d[None, :] * stride_dqd)
@@ -253,11 +216,10 @@ def _fa2_bwd_dq_kernel(
 
 def fa2_backward(q, k, v, o, do, lse, causal=True, sm_scale=None,
                  block_m=64, block_n=64, num_warps=4, num_stages=2):
-    """FA2 backward(简化版)。q/k/v/o/do 同形状约定见 forward;lse 来自
-    `fa2_forward(..., return_lse=True)[1]`。返回 (dq, dk, dv)。
+    """FlashAttention-2 backward wrapper returning (dq, dk, dv).
 
-    重算而非存储:本函数不读任何 S×S 张量,多出来的 FLOPs 就是 recomputation
-    的代价(总 FLOPs 约为 forward 的 2.5×),换来的是 HBM 从 O(S²) 回到 O(S·D)。
+    Requires contiguous inputs and lse from `fa2_forward(..., return_lse=True)`.
+    Recomputes attention probabilities on the fly to maintain O(S * D) HBM traffic.
     """
     B, Hq, S, D = q.shape
     Hkv = k.shape[1]
@@ -265,7 +227,7 @@ def fa2_backward(q, k, v, o, do, lse, causal=True, sm_scale=None,
     if sm_scale is None:
         sm_scale = D ** -0.5
     for t in (q, k, v, o, do):
-        assert t.is_contiguous(), "本实现要求连续张量(后向 stride 按连续推)"
+        assert t.is_contiguous(), "fa2_backward requires contiguous input tensors"
 
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)

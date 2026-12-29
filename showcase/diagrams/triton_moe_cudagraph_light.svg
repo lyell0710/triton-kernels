@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 344" width="960" height="344">
+  <defs>
+    <style>
+      .title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0F172A; }
+      .subtitle { font: 500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .card-title { font: 700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0F172A; }
+      .body { font: 500 10.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .mono { font: 600 10.4px "SFMono-Regular", Menlo, Consolas, monospace; fill: #0F172A; }
+      .tag { font: 700 9.6px "SFMono-Regular", Menlo, Consolas, monospace; }
+      .kpi { font: 600 11px "SFMono-Regular", Menlo, Consolas, monospace; fill: #F8FAFC; }
+      .kpi-hi { font: 700 11px "SFMono-Regular", Menlo, Consolas, monospace; fill: #60A5FA; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748B" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1D4ED8" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#15803D" />
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="343" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+
+  <text x="24" y="32" class="title">Zero-D2H Shared-Table Design — Unlocking 26-Layer Full-Model CUDA Graph Capture</text>
+  <text x="24" y="50" class="subtitle">DeepSeek-V2-Lite (26 MoE Layers, E=64, top-6, BF16, StaticCache) · A100-40GB (PyTorch 2.11) &amp; H100 NVL (PyTorch 2.14.1)</text>
+
+  <!-- Top Track: FAIL -->
+  <rect x="24" y="68" width="912" height="90" rx="9" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.3"/>
+  <rect x="36" y="78" width="150" height="18" rx="4" fill="#B91C1C"/>
+  <text x="43" y="90.5" class="tag" fill="#FFFFFF">HOST-SYNC BASELINES</text>
+  <text x="198" y="91" class="card-title">hf_loop (torch.nonzero) &amp; PyTorch 2.11 torch._grouped_mm (unpinned D2H copy)</text>
+  <rect x="36" y="106" width="194" height="38" rx="6" fill="#FFFFFF" stroke="#FCA5A5"/>
+  <text x="46" y="129" class="mono">CPU reads token counts</text>
+  <line x1="230" y1="125" x2="256" y2="125" stroke="#B91C1C" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="260" y="106" width="214" height="38" rx="6" fill="#FFFFFF" stroke="#FCA5A5"/>
+  <text x="270" y="129" class="mono" fill="#B91C1C">CUDA Graph Capture FAILS</text>
+  <line x1="474" y1="125" x2="500" y2="125" stroke="#B91C1C" stroke-width="1.8" marker-end="url(#arr)"/>
+  <rect x="504" y="106" width="420" height="38" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="516" y="129" class="mono">Eager only: 20,540 launches/10 steps · B=1: 66.87 / 22.22 ms</text>
+
+  <!-- Bottom Track: PASS -->
+  <rect x="24" y="172" width="912" height="114" rx="9" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1.4"/>
+  <rect x="36" y="182" width="196" height="18" rx="4" fill="#15803D"/>
+  <text x="43" y="194.5" class="tag" fill="#FFFFFF">ZERO-D2H SHARED-TABLE PATH</text>
+  <text x="244" y="195" class="card-title">GPU Exclusive Scan + Fixed-Grid Triton Fused MoE → Bit-Exact Graph Replay</text>
+
+  <rect x="36" y="210" width="192" height="62" rx="6" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="46" y="232" class="mono">GPU Table (2.27 µs)</text>
+  <text x="46" y="251" class="body">Zero D2H · Static Q_max</text>
+  <line x1="228" y1="241" x2="252" y2="241" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-green)"/>
+
+  <rect x="256" y="210" width="214" height="62" rx="6" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="266" y="232" class="mono">Triton Fused SwiGLU</text>
+  <text x="266" y="251" class="body">Fixed grid · no [R,2N] spill</text>
+  <line x1="470" y1="241" x2="494" y2="241" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-green)"/>
+
+  <rect x="498" y="210" width="196" height="62" rx="6" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="508" y="232" class="mono">26L StaticCache Graph</text>
+  <text x="508" y="251" class="body">logits diff = 0.0 (exact)</text>
+  <line x1="694" y1="241" x2="718" y2="241" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-green)"/>
+
+  <rect x="722" y="210" width="202" height="62" rx="6" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="732" y="232" class="mono" fill="#1D4ED8">10 Launches (44× drop)</text>
+  <text x="732" y="251" class="mono" fill="#15803D">B=1: 11.13 ms (2.00×)</text>
+
+  <!-- Bottom KPI bar -->
+  <rect x="24" y="302" width="912" height="30" rx="7" fill="#0F172A" stroke="#CBD5E1"/>
+  <text x="38" y="321" class="kpi">Boundaries:</text>
+  <text x="126" y="321" class="kpi-hi">vLLM crossover:</text>
+  <text x="242" y="321" class="kpi">wins 1.07–1.28× (T≤512), yields 1.25–1.41× (T=2048)  |  H100 PT2.14: 2.47 vs 2.60 ms</text>
+</svg>

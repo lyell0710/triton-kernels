@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  verify:
+    name: Offline Unit Tests, Schema & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run shared-table MoE offline CPU mock tests
+        run: |
+          python3 src/grouped_gemm/test_offline_mock.py
+
+      - name: Python syntax check (py_compile)
+        run: |
+          python3 -m py_compile $(find src scripts -name '*.py' | sort)
+
+      - name: Validate frozen benchmark CSVs, Markdown links & repo hygiene
+        run: |
+          python3 - <<'PY'
+          import csv, os, re
+
+          # 1. Verify frozen benchmark CSVs exist & are non-empty
+          required_csvs = [
+              "data/moe_e2e/a100_deepseek26_e2e_bench.csv",
+              "data/moe_e2e/a100_deepseek26_cudagraph.csv",
+              "data/moe_e2e/a100_vllm_crossover.csv",
+              "data/moe_e2e/h100_moe26_cudagraph.csv",
+              "data/moe_e2e/h100_vllm_crossover.csv",
+              "data/core/fa2_fwd_3rounds.csv",
+              "data/core/fa2_bwd_3rounds.csv",
+              "data/core/gemm_stages_3rounds.csv",
+          ]
+          for rel in required_csvs:
+              assert os.path.isfile(rel), f"Missing required CSV: {rel}"
+              with open(rel, encoding="utf-8") as f:
+                  rows = [r for r in csv.reader(f) if r and not r[0].startswith("#")]
+              assert len(rows) >= 2, f"Empty CSV: {rel}"
+          print(f"CSV check PASS ({len(required_csvs)} frozen datasets)")
+
+          # 2. Verify all relative Markdown links resolve
+          md_files = [
+              "README.md",
+              "showcase/README.md",
+              "src/grouped_gemm/README.md",
+          ]
+          bad_links = []
+          for rel in md_files:
+              txt = open(rel, encoding="utf-8").read()
+              for m in re.finditer(r'!?\[[^\]]*\]\(([^)]+)\)|src="([^"]+)"|srcset="([^"]+)"', txt):
+                  target = (m.group(1) or m.group(2) or m.group(3)).strip()
+                  if target.startswith(("http://", "https://", "#", "mailto:")):
+                      continue
+                  t_path = target.split("#")[0]
+                  resolved = os.path.normpath(os.path.join(os.path.dirname(rel), t_path))
+                  if not os.path.exists(resolved):
+                      bad_links.append((rel, target, resolved))
+          assert not bad_links, f"Broken links: {bad_links}"
+          print(f"Markdown link check PASS ({len(md_files)} docs)")
+
+          # 3. Verify zero private path leaks & zero internal draft markers across repo
+          leak_re = re.compile(r"/Users/[A-Za-z0-9._-]+|/models/[A-Za-z0-9._-]+|/work/[A-Za-z0-9._-]+")
+          cjk_re = re.compile(r"[\u4e00-\u9fff]")
+          exp_re = re.compile(r"\bEXP-[KT]\d+\b")
+          code_exts = (".cu", ".cuh", ".inc", ".h", ".hpp", ".cpp", ".py", ".sh")
+          issues = []
+          for dp, dns, fns in os.walk("."):
+              dns[:] = [d for d in dns if d not in (".git", ".github")]
+              for fn in fns:
+                  p = os.path.join(dp, fn)
+                  rel = os.path.relpath(p, ".")
+                  if fn.endswith(code_exts + (".md", ".txt", ".yml", ".json", ".csv")):
+                      txt = open(p, encoding="utf-8", errors="ignore").read()
+                      if leak_re.search(txt):
+                          issues.append(f"LEAK in {rel}")
+                      if fn.endswith(code_exts + (".md",)):
+                          if cjk_re.search(txt):
+                              issues.append(f"CJK in {rel}")
+                      if fn.endswith(code_exts + (".md", ".csv")):
+                          if exp_re.search(txt):
+                              issues.append(f"INTERNAL_EXP_ID in {rel}")
+          assert not issues, f"Hygiene violations: {issues}"
+          print("Hygiene check PASS (0 leaks, 0 CJK, 0 internal EXP IDs)")
+          PY
