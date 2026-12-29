@@ -67,7 +67,7 @@ Focused Triton LLM inference kernels across **A100-40GB**, **RTX 4090**, and **H
 
 ## Key Mechanisms
 
-1. **Zero-D2H Shared Task Table (`src/grouped_gemm/`):** Consumes the exact GPU exclusive-scan task table shared with [`Kernel_Optimazation-public`](https://github.com/lyell0710/Kernel_Optimazation-public), eliminating all host-side token-count readbacks (`torch.nonzero` / unpinned copies). Unlocks **`250.9 TFLOPS` (`2.00×` `_grouped_mm`)** on H100 NVL and bit-exact (`diff = 0.0`) full-model `CUDA Graph` capture across all 26 layers of `DeepSeek-V2-Lite` (`B=1` `15.15 → 11.13 ms`, `2.00×` faster than non-capturable PyTorch 2.11 `_grouped_mm`).
+1. **Zero-D2H Shared Task Table (`src/grouped_gemm/`):** Consumes the exact GPU exclusive-scan task table shared with [`cuda-kernels`](https://github.com/lyell0710/cuda-kernels), eliminating all host-side token-count readbacks (`torch.nonzero` / unpinned copies). Unlocks **`250.9 TFLOPS` (`2.00×` `_grouped_mm`)** on H100 NVL and bit-exact (`diff = 0.0`) full-model `CUDA Graph` capture across all 26 layers of `DeepSeek-V2-Lite` (`B=1` `15.15 → 11.13 ms`, `2.00×` faster than non-capturable PyTorch 2.11 `_grouped_mm`).
 2. **FlashAttention-2 Architecture Tax (`src/fa2_fwd.py`, `src/fa2_bwd.py`, `src/cuda_wmma_fa2_ref/`):** Online softmax keeps running `m/l/acc` strictly in FP32 registers (`87%` fwd / `91.2%` bwd of `SDPA-flash`, `6/6` autograd match). By contrast, hand-written CUDA `wmma` FA2 stalls at `28%` because opaque `wmma` fragment layouts force `QK^T` round-trips through SMEM plus 5 `__syncthreads()` per tile.
 3. **Probing Compiler Semantics (`src/gemm_pipelined.py`, `scripts/probe_smem_regs.py`):** Inspecting `k.metadata.shared` (`32 / 32 / 64 / 96 KB` for `num_stages = 1..4`) proves Triton 3.6 allocates `N − 1` buffers: `stages=2` is still single-buffered (`+1%`), whereas `stages=3` opens true double-buffering (`+21%`, **`159.4 TFLOPS`**, matching live `cuBLAS`).
 
@@ -103,4 +103,4 @@ python3 scripts/test_fa2_bwd.py
 python3 scripts/probe_smem_regs.py
 ```
 
-**Companion Repo:** [**Kernel_Optimazation-public**](https://github.com/lyell0710/Kernel_Optimazation-public) — Hopper `sm_90a` WGMMA+TMA GEMM (`v8a→v8e`, `cuBLAS` parity), 3-gen CUDA MoE Grouped GEMM (`v1→v3`), and 26-layer `DeepSeek-V2-Lite` E2E scripts.
+**Companion Repo:** [**cuda-kernels**](https://github.com/lyell0710/cuda-kernels) — Hopper `sm_90a` WGMMA+TMA GEMM (`v8a→v8e`, `cuBLAS` parity), 3-gen CUDA MoE Grouped GEMM (`v1→v3`), and 26-layer `DeepSeek-V2-Lite` E2E scripts.

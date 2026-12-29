@@ -1,6 +1,6 @@
 # Shared-Table Triton Fused MoE (`src/grouped_gemm/`)
 
-Variable-length Mixture-of-Experts Grouped GEMM & fused Gate/Up SwiGLU kernels in Triton, designed to consume the **exact same zero-D2H GPU exclusive-scan task table** (`expert_id, row_start, valid_rows`) shared with the CUDA `v1–v3` backend in [`Kernel_Optimazation-public`](https://github.com/lyell0710/Kernel_Optimazation-public/tree/main/gemm/grouped).
+Variable-length Mixture-of-Experts Grouped GEMM & fused Gate/Up SwiGLU kernels in Triton, designed to consume the **exact same zero-D2H GPU exclusive-scan task table** (`expert_id, row_start, valid_rows`) shared with the CUDA `v1–v3` backend in [`cuda-kernels`](https://github.com/lyell0710/cuda-kernels/tree/main/gemm/grouped).
 
 ## Modules
 
