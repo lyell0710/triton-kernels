@@ -138,6 +138,7 @@ bench 结果只追加新文件、从不覆盖已有原始数据；每组 `data/r
 | EXP-T08 num_stages 与 shared memory 份数的映射:编译期资源探针 | 编译期资源探针证伪「num_stages = 缓冲份数」：实测份数 = N−1，故 stages=2 尚未双缓冲、stages=3 才是 |
 | EXP-T09 Triton 版 LLM 融合逐元素算子(fused_add_rmsnorm / rope / silu_and_mul) | LLM 融合逐元素算子三件套（fused_add_rmsnorm / rope / silu_and_mul）作为手写 CUDA 的同 harness 对照臂：HBM 区间 922.1 / 898.5 / 928.0 GB/s（91.5% / 89.1% / 92.1% 峰值），与手写两两差 <2%，补上「Triton vs CUDA」判断曲线第三点；数字权威在 Kernel_Optimazation#EXP-K05《LLM 融合逐元素算子三件套》 |
 | EXP-T10 Triton FA2 backward（简化版）：重算而非存储 | 三梯度 dq/dk/dv 6/6 对 autograd 通过（≤4.8e-3）；S=4096 达 SDPA-flash backward **91.2%**、S=2048 达 87.8%（3 轮 mean±std） |
+| **同表 Triton Fused MoE (`src/grouped_gemm/`)** | 复用零 D2H GPU 任务表的 Triton Grouped GEMM + 融合 Gate/Up SwiGLU 与无原子 gather unpermute，支持 `DeepSeek-V2-Lite (E=64)` 与 `Qwen3-30B-A3B (E=128)` 4 后端可插拔替换：在 **H100 NVL** 上 `T4096_hotspot` 达 **`250.9 TFLOPS`（`2.00×` PyTorch 2.14.1 `torch._grouped_mm`）**；在 **A100-40GB** 上整模替换 26 层 `DeepSeek-V2-Lite` 做到 `144/144` 逐 token 一致，Prefill `L=512` **`3.41×`** vs HF，Decode `B=1` 整模捕获 `CUDA Graph`（`diff=0.0`）压至 **`11.13 ms (89.9 tok/s)`**，并对标块对齐 `vLLM` 风格 `fused_moe` 量化出 `T ≈ 512` 寄存器/HBM 拐点。完整报告与图见配套仓 [Kernel_Optimazation-public](https://github.com/lyell0710/Kernel_Optimazation-public) `gemm/grouped/README.md`。 |
 
 ## 测量方法
 
