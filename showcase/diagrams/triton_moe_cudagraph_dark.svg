@@ -28,7 +28,7 @@
   <!-- Top Track: FAIL -->
   <rect x="24" y="68" width="912" height="90" rx="9" fill="#321315" stroke="#DA3633" stroke-width="1.3"/>
   <rect x="36" y="78" width="150" height="18" rx="4" fill="#F85149"/>
-  <text x="43" y="90.5" class="tag" fill="#FFFFFF">HOST-SYNC BASELINES</text>
+  <text x="43" y="90.5" class="tag" fill="#0D1117">HOST-SYNC BASELINES</text>
   <text x="198" y="91" class="card-title">hf_loop (torch.nonzero) &amp; PyTorch 2.11 torch._grouped_mm (unpinned D2H copy)</text>
   <rect x="36" y="106" width="194" height="38" rx="6" fill="#0D1117" stroke="#DA3633"/>
   <text x="46" y="129" class="mono">CPU reads token counts</text>
@@ -42,7 +42,7 @@
   <!-- Bottom Track: PASS -->
   <rect x="24" y="172" width="912" height="114" rx="9" fill="#0F2A1A" stroke="#238636" stroke-width="1.4"/>
   <rect x="36" y="182" width="196" height="18" rx="4" fill="#3FB950"/>
-  <text x="43" y="194.5" class="tag" fill="#FFFFFF">ZERO-D2H SHARED-TABLE PATH</text>
+  <text x="43" y="194.5" class="tag" fill="#0D1117">ZERO-D2H SHARED-TABLE PATH</text>
   <text x="244" y="195" class="card-title">GPU Exclusive Scan + Fixed-Grid Triton Fused MoE → Bit-Exact Graph Replay</text>
 
   <rect x="36" y="210" width="192" height="62" rx="6" fill="#0D1117" stroke="#238636"/>

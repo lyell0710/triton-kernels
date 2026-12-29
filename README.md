@@ -43,15 +43,23 @@ Focused Triton LLM inference kernels across **A100-40GB**, **RTX 4090**, and **H
 
 ## Visual Showcase
 
-| H100 Shared-Table Triton MoE (**`250.9T = 2.00×`**) | 26-Layer `DeepSeek-V2-Lite` `CUDA Graph` (**`44×`** Collapse) |
-|---|---|
-| ![H100 Triton MoE](showcase/01_moe_3gen_h100_triton.png) | ![DeepSeek-V2-Lite CUDA Graph](showcase/02_deepseek26_cudagraph_nsys.png) |
+| H100 Shared-Table Triton MoE (**`250.9 TFLOPS = 2.00×`** PyTorch 2.14.1 `torch._grouped_mm`) |
+|---|
+| ![H100 Triton MoE](showcase/01_moe_3gen_h100_triton.png) |
 
-| `vLLM`-Aligned `fused_moe` Crossover (`T ≤ 512` vs. `T = 2048`) | FlashAttention-2 Forward/Backward vs. `SDPA-flash` (`87% / 91.2%`) |
-|---|---|
-| ![vLLM Crossover](showcase/03_vllm_fused_moe_crossover.png) | ![FA2 vs SDPA](showcase/04_fa2_vs_sdpa.png) |
+| 26-Layer `DeepSeek-V2-Lite` Full-Model `CUDA Graph` (`diff = 0.0`, `44×` Host Launch Collapse) |
+|---|
+| ![DeepSeek-V2-Lite CUDA Graph](showcase/02_deepseek26_cudagraph_nsys.png) |
 
-| GEMM `num_stages` Sweep (`N − 1` Buffers → `159.4 TFLOPS` cuBLAS Parity) |
+| `vLLM`-Aligned `fused_moe` Crossover (`T ≤ 512` Win vs. `T = 2048` Prefill Boundary) |
+|---|
+| ![vLLM Crossover](showcase/03_vllm_fused_moe_crossover.png) |
+
+| FlashAttention-2 Forward/Backward vs. `SDPA-flash` (`87% / 91.2%`) & CUDA `wmma` Architecture Tax (`28%`) |
+|---|
+| ![FA2 vs SDPA](showcase/04_fa2_vs_sdpa.png) |
+
+| GEMM `num_stages` Sweep (`N − 1` Buffers → `159.4 TFLOPS` Live `cuBLAS` Parity) |
 |---|
 | ![GEMM num_stages probe](showcase/05_gemm_num_stages_probe.png) |
 
